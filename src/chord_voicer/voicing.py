@@ -3,12 +3,12 @@ import itertools
 
 from music21 import harmony
 
-BASS_CENTER = 43  # G2
-UPPER_CENTER = 62  # D4
+BASS_CENTER = 45  # A2
+UPPER_CENTER = 64  # E4
 BASS_MIDI_MIN = 36  # C2
-BASS_MIDI_MAX = 54  # F#3 (rangeの上限55は非包含)
-UPPER_MIDI_MIN = 48  # C3
-UPPER_MIDI_MAX = 72  # C5 (rangeの上限73は非包含)
+BASS_MIDI_MAX = 59  # B3 (全12音で2オクターブを確保する)
+UPPER_MIDI_MIN = 52  # E3
+UPPER_MIDI_MAX = 76  # E5
 
 
 def has_minor_ninth(pitches: Sequence[int]) -> bool:
