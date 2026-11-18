@@ -5,7 +5,7 @@ from typing import Any
 
 from music21 import chord, clef, instrument, key, layout, metadata, meter, note, stream, tempo
 
-from chord_voicer.normalizer import normalize_chord_symbol, parse_chord_and_bass
+from chord_voicer.normalizer import has_flat_ninth_tension, normalize_chord_symbol, parse_chord_and_bass
 from chord_voicer.parser import ChordEvent, ControlEvent, Event
 from chord_voicer.voicing import voice_progression
 
@@ -107,7 +107,7 @@ def build_score(
             entries.append(("REST", duration))
             continue
 
-        allow_b9 = any(tag in norm_symbol for tag in ("b9", "-9", "alt"))
+        allow_b9 = has_flat_ninth_tension(norm_symbol)
         entry_idx = len(entries)
         entries.append(("CHORD", duration, cs, bass_pc, allow_b9))
         phrase_indices.append(entry_idx)
