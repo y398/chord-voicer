@@ -90,3 +90,20 @@ def test_cli_init_sample_and_convert(tmp_path: Path) -> None:
     assert rc_run == 0
     assert (out_dir / "sample.musicxml").is_file()
     assert (out_dir / "sample.mid").is_file()
+
+
+def test_build_score_preserves_chord_spelling_regardless_of_key_signature() -> None:
+    """調号(@key=0)に引きずられずコード本来の異名同音綴りが保持されることを確認する"""
+    events = parse_chord_string("@key=0\n| F#7 | Db/G | E7(b9) |\n")
+    score = build_score(events)
+    measures = list(score.parts[0].getElementsByClass(stream.Measure))
+
+    f_sharp_names = [p.name for p in measures[0].notes[0].pitches]
+    assert set(f_sharp_names) == {"F#", "A#", "C#", "E"}
+
+    db_names = [p.name for p in measures[1].notes[0].pitches]
+    assert set(db_names) == {"D-", "F", "A-"}
+
+    e7b9_names = [p.name for p in measures[2].notes[0].pitches]
+    assert "G#" in e7b9_names
+    assert "F" in e7b9_names

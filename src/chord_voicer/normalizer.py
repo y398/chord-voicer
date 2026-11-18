@@ -46,6 +46,7 @@ def normalize_chord_symbol(raw_symbol: str) -> str:
     chord_part = re.sub(r"^([A-G][#b]?)\+5$", r"\1aug", chord_part)
     chord_part = re.sub(r"(?<=[0-9mMa-z#b])\+(?=(?:5|9|11))", "#", chord_part)
     chord_part = re.sub(r"(?<=[0-9mM#b])-(?=(?:5|9|13))", "b", chord_part)
+    chord_part = re.sub(r"no([1357])", r"omit\1", chord_part)
     chord_part = _convert_leading_flat(chord_part)
 
     if bass_part is not None:
@@ -65,17 +66,25 @@ def has_flat_ninth_tension(norm_symbol: str) -> bool:
     return any(tag in quality for tag in ("b9", "-9", "alt"))
 
 
-def parse_chord_and_bass(norm_symbol: str) -> tuple[harmony.ChordSymbol, int]:
-    """正規化済みコード文字列からChordSymbolとベースのピッチクラス(0〜11)を返す
+def parse_chord_and_bass_pitch(norm_symbol: str) -> tuple[harmony.ChordSymbol, pitch.Pitch]:
+    """正規化済みコード文字列からChordSymbolとベース音のPitchオブジェクトを返す
 
-    スラッシュコードはコード本体とベース音を分離して処理し、非構成音ベースにも対応する
+    スラッシュコードはコード本体とベース音を分離して処理し、スペリング情報も保持する
     """
     if "/" in norm_symbol:
         chord_part, bass_part = norm_symbol.split("/", 1)
         cs = harmony.ChordSymbol(_convert_leading_flat(chord_part))
         bass_pitch_str = _convert_leading_flat(bass_part)
-        bass_pc = pitch.Pitch(bass_pitch_str).pitchClass
-        return cs, bass_pc
+        return cs, pitch.Pitch(bass_pitch_str)
 
     cs = harmony.ChordSymbol(_convert_leading_flat(norm_symbol))
-    return cs, cs.root().pitchClass
+    return cs, pitch.Pitch(cs.root().name)
+
+
+def parse_chord_and_bass(norm_symbol: str) -> tuple[harmony.ChordSymbol, int]:
+    """正規化済みコード文字列からChordSymbolとベースのピッチクラス(0〜11)を返す
+
+    スラッシュコードはコード本体とベース音を分離して処理し、非構成音ベースにも対応する
+    """
+    cs, bass_pitch = parse_chord_and_bass_pitch(norm_symbol)
+    return cs, bass_pitch.pitchClass

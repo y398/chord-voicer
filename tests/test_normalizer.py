@@ -4,6 +4,7 @@ from chord_voicer.normalizer import (
     has_flat_ninth_tension,
     normalize_chord_symbol,
     parse_chord_and_bass,
+    parse_chord_and_bass_pitch,
 )
 
 
@@ -30,6 +31,7 @@ from chord_voicer.normalizer import (
         ("C7+5", "C7#5"),
         ("Cm7-5", "Cm7b5"),
         ("G7-9", "G7b9"),
+        ("A7(b13,no5)", "A7b13omit5"),
         ("G7(b9,13)", "G7b913"),
         ("Db/G", "D-/G"),
         ("Abmaj7/G", "A-maj7/G"),
@@ -89,3 +91,14 @@ def test_has_flat_ninth_tension() -> None:
     assert has_flat_ninth_tension("D-9/G") is False
     assert has_flat_ninth_tension("B-7b9") is True
     assert has_flat_ninth_tension("G7b9#11b13") is True
+
+
+def test_parse_chord_and_bass_pitch_preserves_spelling() -> None:
+    """ベース音のPitch表記がスラッシュコードの指定通りに保持されることを確認する"""
+    cs, bass_p = parse_chord_and_bass_pitch(normalize_chord_symbol("C/Bb"))
+    assert cs.root().name == "C"
+    assert bass_p.name == "B-"
+
+    cs_db, bass_g = parse_chord_and_bass_pitch(normalize_chord_symbol("Db/G"))
+    assert [p.name for p in cs_db.pitches] == ["D-", "F", "A-"]
+    assert bass_g.name == "G"

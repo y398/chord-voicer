@@ -3,9 +3,13 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from music21 import chord, clef, instrument, key, layout, metadata, meter, note, stream, tempo
+from music21 import chord, clef, instrument, key, layout, metadata, meter, note, pitch, stream, tempo
 
-from chord_voicer.normalizer import has_flat_ninth_tension, normalize_chord_symbol, parse_chord_and_bass
+from chord_voicer.normalizer import (
+    has_flat_ninth_tension,
+    normalize_chord_symbol,
+    parse_chord_and_bass_pitch,
+)
 from chord_voicer.parser import ChordEvent, ControlEvent, Event
 from chord_voicer.voicing import voice_progression
 
@@ -31,6 +35,25 @@ def hide_key_signature_accidentals(part: stream.Part) -> None:
                         p.accidental.displayStatus = False
                     elif expected is None and p.accidental.name == "natural":
                         p.accidental.displayStatus = False
+
+
+def _build_pitch_with_spelling(
+    midi_num: int,
+    pc_spelling_map: dict[int, str],
+    explicit_name: str | None = None,
+) -> pitch.Pitch:
+    """MIDIノート番号に対し、コード本来の音名綴りを反映したPitchを生成する"""
+    target_name = explicit_name or pc_spelling_map.get(midi_num % 12)
+    if target_name is None:
+        return pitch.Pitch(midi_num)
+
+    p = pitch.Pitch(target_name)
+    p.octave = midi_num // 12 - 1
+    while p.midi < midi_num:
+        p.octave += 1
+    while p.midi > midi_num:
+        p.octave -= 1
+    return p
 
 
 def _coerce_event(item: Event | dict[str, Any] | tuple[str, float]) -> Event:
@@ -71,7 +94,7 @@ def build_score(
     initialized_time = False
 
     # 事前にイベントを解析し、休符で区切られるコードフレーズ単位にDPでボイシングを決定する
-    entries: list[ControlEvent | tuple[str, float] | tuple[str, float, Any, int, bool]] = []
+    entries: list[ControlEvent | tuple[str, float] | tuple[str, float, Any, pitch.Pitch]] = []
     phrase_indices: list[int] = []
     phrase_inputs: list[tuple[Any, int, bool]] = []
     voiced_map: dict[int, tuple[int, list[int]]] = {}
@@ -100,7 +123,7 @@ def build_score(
 
         norm_symbol = normalize_chord_symbol(raw_symbol)
         try:
-            cs, bass_pc = parse_chord_and_bass(norm_symbol)
+            cs, bass_pitch = parse_chord_and_bass_pitch(norm_symbol)
         except Exception as e:
             logger.error("コード '%s' (%s) の解析に失敗した: %s", raw_symbol, norm_symbol, e)
             _flush_phrase()
@@ -109,9 +132,9 @@ def build_score(
 
         allow_b9 = has_flat_ninth_tension(norm_symbol)
         entry_idx = len(entries)
-        entries.append(("CHORD", duration, cs, bass_pc, allow_b9))
+        entries.append(("CHORD", duration, cs, bass_pitch))
         phrase_indices.append(entry_idx)
-        phrase_inputs.append((cs, bass_pc, allow_b9))
+        phrase_inputs.append((cs, bass_pitch.pitchClass, allow_b9))
 
     _flush_phrase()
 
@@ -144,17 +167,23 @@ def build_score(
             bass_part.append(note.Rest(quarterLength=duration))
             continue
 
-        _, duration, _, _, allow_b9 = entry
+        _, duration, cs, bass_pitch = entry
         best_bass, best_upper = voiced_map[idx]
 
-        u_chord = chord.Chord(best_upper, quarterLength=duration)
-        b_note = note.Note(best_bass, quarterLength=duration)
+        # ChordSymbolとベース指定の音名綴りを引き継いで譜面上の異名同音破綻を防ぐ
+        pc_spelling_map = {p.pitchClass: p.name for p in cs.pitches}
+        u_chord = chord.Chord(
+            [_build_pitch_with_spelling(m, pc_spelling_map) for m in best_upper],
+            quarterLength=duration,
+        )
+        b_note = note.Note(
+            _build_pitch_with_spelling(best_bass, pc_spelling_map, explicit_name=bass_pitch.name),
+            quarterLength=duration,
+        )
 
         for p in list(u_chord.pitches) + [b_note.pitch]:
             if p.accidental and p.accidental.name == "natural":
                 p.accidental = None
-            if allow_b9 and p.name in ("E#", "G#"):
-                p.getEnharmonic(inPlace=True)
 
         upper_part.append(u_chord)
         bass_part.append(b_note)

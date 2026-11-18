@@ -59,13 +59,21 @@ def has_minor_ninth(pitches: Sequence[int]) -> bool:
 def get_clean_upper_pitch_classes(cs: harmony.ChordSymbol, bass_pc: int) -> list[int]:
     """構成音からピッチクラス（0〜11）のリストを取得する
 
-    5音以上のテンションコードで団子になるのを防ぐため、重要度の低い音を間引く
+    13thコードではアボイドとなる自動補完11thを除外し、5音以上時は重要度の低い音を間引く
     """
     pcs = list(dict.fromkeys(p.pitchClass for p in cs.pitches))  # 順序を保持しつつ重複を排除する
+    root_pc = cs.root().pitchClass
+
+    # 13th系コードではmusic21が自動補完する完全11度（アボイドノート）を除外する
+    chord_kind = getattr(cs, "chordKind", "") or ""
+    if chord_kind.endswith("-13th"):
+        eleventh_pc = (root_pc + 5) % 12
+        if eleventh_pc in pcs and len(pcs) > 4:
+            pcs.remove(eleventh_pc)
+
     if len(pcs) <= 4:
         return pcs
 
-    root_pc = cs.root().pitchClass
     fifth_pc = (root_pc + 7) % 12
 
     # 1. ベースがすでにルートまたは構成音を弾いている場合、上声部から省略する
@@ -164,6 +172,8 @@ def _generate_pattern_voicings(
     best_bass: int,
     *,
     allow_b9: bool = False,
+    allow_bass_minor_ninth: bool = False,
+    allow_bass_minor_second: bool = False,
 ) -> list[tuple[int, ...]]:
     """指定されたピッチクラス列（重複許可）から制約を満たす上声部ボイシング候補列を生成する"""
     counts: dict[int, int] = {}
@@ -184,15 +194,51 @@ def _generate_pattern_voicings(
         # ベース音より低いまたは同じ音を含む配置は除外する
         if flat[0] <= best_bass:
             continue
+        # ベース音と上声部最低音との短2度(1半音)隣接を除外する
+        if not allow_bass_minor_second and flat[0] - best_bass == 1:
+            continue
         # 右手のスパンが1オクターブを超える配置は除外する
         if flat[-1] - flat[0] > 12:
             continue
         # b9/alt系以外のコードでは短9度の衝突を回避する
-        if not allow_b9 and has_minor_ninth([best_bass] + flat):
-            continue
+        if not allow_b9:
+            if allow_bass_minor_ninth:
+                # 候補がない場合の緩和時は上声部内の短9度禁止だけ維持し、ベースとの短9度のみ許可する
+                if has_minor_ninth(flat):
+                    continue
+            elif has_minor_ninth([best_bass] + flat):
+                continue
         results.append(tuple(flat))
 
     return results
+
+
+def _collect_pattern_voicings_with_fallback(
+    patterns: Sequence[tuple[tuple[int, ...], float]],
+    bass: int,
+    *,
+    allow_b9: bool = False,
+) -> list[tuple[tuple[int, ...], float]]:
+    """制約を段階的に緩和しつつ、指定ベース音に対する上声部候補を収集する"""
+    for allow_bass_m9, allow_bass_m2 in (
+        (False, False),
+        # 通常候補がない場合はベースとの短9度のみを短2度より優先して許可する
+        (True, False),
+        (True, True),
+    ):
+        collected: list[tuple[tuple[int, ...], float]] = []
+        for pat_pcs, pat_penalty in patterns:
+            for voicing in _generate_pattern_voicings(
+                pat_pcs,
+                bass,
+                allow_b9=allow_b9,
+                allow_bass_minor_ninth=allow_bass_m9,
+                allow_bass_minor_second=allow_bass_m2,
+            ):
+                collected.append((voicing, pat_penalty))
+        if collected:
+            return collected
+    return []
 
 
 def select_best_upper(
@@ -206,7 +252,11 @@ def select_best_upper(
     best_upper: list[int] | None = None
     best_upper_score = float("inf")
 
-    for voicing in _generate_pattern_voicings(pcs, best_bass, allow_b9=allow_b9):
+    for voicing, _ in _collect_pattern_voicings_with_fallback(
+        [(tuple(pcs), 0.0)],
+        best_bass,
+        allow_b9=allow_b9,
+    ):
         avg_pitch = sum(voicing) / len(voicing)
         center_penalty = abs(avg_pitch - UPPER_CENTER) * 0.4
         move_cost = 0.0
@@ -240,18 +290,21 @@ def voice_chord(
     best_upper: list[int] | None = None
     best_score = float("inf")
 
-    for pat_pcs, pat_penalty in spec.upper_patterns:
-        for voicing in _generate_pattern_voicings(pat_pcs, best_bass, allow_b9=allow_b9):
-            avg_pitch = sum(voicing) / len(voicing)
-            center_penalty = abs(avg_pitch - UPPER_CENTER) * DEFAULT_WEIGHTS.upper_center
-            move_cost = 0.0
-            if prev_upper is not None:
-                for p_curr in voicing:
-                    move_cost += min(abs(p_curr - p_prev) for p_prev in prev_upper)
-            total_score = pat_penalty + move_cost + center_penalty
-            if total_score < best_score:
-                best_score = total_score
-                best_upper = list(voicing)
+    for voicing, pat_penalty in _collect_pattern_voicings_with_fallback(
+        spec.upper_patterns,
+        best_bass,
+        allow_b9=allow_b9,
+    ):
+        avg_pitch = sum(voicing) / len(voicing)
+        center_penalty = abs(avg_pitch - UPPER_CENTER) * DEFAULT_WEIGHTS.upper_center
+        move_cost = 0.0
+        if prev_upper is not None:
+            for p_curr in voicing:
+                move_cost += min(abs(p_curr - p_prev) for p_prev in prev_upper)
+        total_score = pat_penalty + move_cost + center_penalty
+        if total_score < best_score:
+            best_score = total_score
+            best_upper = list(voicing)
 
     if best_upper is None:
         cleaned = get_clean_upper_pitch_classes(cs, bass_pc)
@@ -263,22 +316,33 @@ def voice_chord(
 def _generate_states_for_chord(spec: ChordVoicingSpec) -> list[tuple[int, tuple[int, ...], float]]:
     """DPの1時刻分となる(ベース, 上声部, パターンペナルティ)状態リストを生成する"""
     bass_candidates = [p for p in range(BASS_MIDI_MIN, BASS_MIDI_MAX + 1) if p % 12 == spec.bass_pc]
-    unique_states: dict[tuple[int, tuple[int, ...]], float] = {}
 
-    for bass in bass_candidates:
-        for pat_pcs, pat_penalty in spec.upper_patterns:
-            for voicing in _generate_pattern_voicings(pat_pcs, bass, allow_b9=spec.allow_b9):
-                key = (bass, voicing)
-                if key not in unique_states or pat_penalty < unique_states[key]:
-                    unique_states[key] = pat_penalty
+    for allow_bass_m9, allow_bass_m2 in (
+        (False, False),
+        # すべてのベース候補で通常条件が満たせない場合、ベースとの短9度のみを短2度より優先して許可する
+        (True, False),
+        (True, True),
+    ):
+        unique_states: dict[tuple[int, tuple[int, ...]], float] = {}
+        for bass in bass_candidates:
+            for pat_pcs, pat_penalty in spec.upper_patterns:
+                for voicing in _generate_pattern_voicings(
+                    pat_pcs,
+                    bass,
+                    allow_b9=spec.allow_b9,
+                    allow_bass_minor_ninth=allow_bass_m9,
+                    allow_bass_minor_second=allow_bass_m2,
+                ):
+                    key = (bass, voicing)
+                    if key not in unique_states or pat_penalty < unique_states[key]:
+                        unique_states[key] = pat_penalty
+        if unique_states:
+            return [(b, u, pen) for (b, u), pen in unique_states.items()]
 
-    if not unique_states:
-        # すべての制約で候補が空になった場合は従来のフォールバック配置を1つ以上用意する
-        fallback_bass = select_best_bass(spec.bass_pc, prev_bass=None)
-        fallback_upper = tuple(p + 60 for p in sorted(spec.upper_patterns[0][0]))
-        return [(fallback_bass, fallback_upper, 0.0)]
-
-    return [(b, u, pen) for (b, u), pen in unique_states.items()]
+    # すべての制約で候補が空になった場合は従来のフォールバック配置を1つ以上用意する
+    fallback_bass = select_best_bass(spec.bass_pc, prev_bass=None)
+    fallback_upper = tuple(p + 60 for p in sorted(spec.upper_patterns[0][0]))
+    return [(fallback_bass, fallback_upper, 0.0)]
 
 
 def _compute_tendency_cost(
