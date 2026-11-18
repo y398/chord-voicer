@@ -7,7 +7,7 @@ from music21 import chord, clef, instrument, key, layout, metadata, meter, note,
 
 from chord_voicer.normalizer import normalize_chord_symbol, parse_chord_and_bass
 from chord_voicer.parser import ChordEvent, ControlEvent, Event
-from chord_voicer.voicing import voice_chord
+from chord_voicer.voicing import voice_progression
 
 logger = logging.getLogger(__name__)
 
@@ -69,21 +69,63 @@ def build_score(
 
     initialized_key = False
     initialized_time = False
-    prev_bass: int | None = None
-    prev_upper: list[int] | None = None
+
+    # 事前にイベントを解析し、休符で区切られるコードフレーズ単位にDPでボイシングを決定する
+    entries: list[ControlEvent | tuple[str, float] | tuple[str, float, Any, int, bool]] = []
+    phrase_indices: list[int] = []
+    phrase_inputs: list[tuple[Any, int, bool]] = []
+    voiced_map: dict[int, tuple[int, list[int]]] = {}
+
+    def _flush_phrase() -> None:
+        if not phrase_inputs:
+            return
+        results = voice_progression(phrase_inputs)
+        for entry_idx, res in zip(phrase_indices, results, strict=True):
+            voiced_map[entry_idx] = res
+        phrase_indices.clear()
+        phrase_inputs.clear()
 
     for raw_item in events:
         item = _coerce_event(raw_item)
         if isinstance(item, ControlEvent):
-            if item.tempo is not None:
-                upper_part.append(tempo.MetronomeMark(number=item.tempo))
-            if item.key is not None:
-                upper_part.append(key.KeySignature(item.key))
-                bass_part.append(key.KeySignature(item.key))
+            entries.append(item)
+            continue
+
+        raw_symbol = item.symbol
+        duration = item.duration
+        if raw_symbol.upper() == "R":
+            _flush_phrase()
+            entries.append(("REST", duration))
+            continue
+
+        norm_symbol = normalize_chord_symbol(raw_symbol)
+        try:
+            cs, bass_pc = parse_chord_and_bass(norm_symbol)
+        except Exception as e:
+            logger.error("コード '%s' (%s) の解析に失敗した: %s", raw_symbol, norm_symbol, e)
+            _flush_phrase()
+            entries.append(("REST", duration))
+            continue
+
+        allow_b9 = any(tag in norm_symbol for tag in ("b9", "-9", "alt"))
+        entry_idx = len(entries)
+        entries.append(("CHORD", duration, cs, bass_pc, allow_b9))
+        phrase_indices.append(entry_idx)
+        phrase_inputs.append((cs, bass_pc, allow_b9))
+
+    _flush_phrase()
+
+    for idx, entry in enumerate(entries):
+        if isinstance(entry, ControlEvent):
+            if entry.tempo is not None:
+                upper_part.append(tempo.MetronomeMark(number=entry.tempo))
+            if entry.key is not None:
+                upper_part.append(key.KeySignature(entry.key))
+                bass_part.append(key.KeySignature(entry.key))
                 initialized_key = True
-            if item.time is not None:
-                upper_part.append(meter.TimeSignature(item.time))
-                bass_part.append(meter.TimeSignature(item.time))
+            if entry.time is not None:
+                upper_part.append(meter.TimeSignature(entry.time))
+                bass_part.append(meter.TimeSignature(entry.time))
                 initialized_time = True
             continue
 
@@ -96,34 +138,14 @@ def build_score(
             bass_part.append(meter.TimeSignature("4/4"))
             initialized_time = True
 
-        raw_symbol = item.symbol
-        duration = item.duration
-
-        if raw_symbol.upper() == "R":
+        if entry[0] == "REST":
+            duration = entry[1]
             upper_part.append(note.Rest(quarterLength=duration))
             bass_part.append(note.Rest(quarterLength=duration))
             continue
 
-        norm_symbol = normalize_chord_symbol(raw_symbol)
-        try:
-            cs, bass_pc = parse_chord_and_bass(norm_symbol)
-        except Exception as e:
-            logger.error("コード '%s' (%s) の解析に失敗した: %s", raw_symbol, norm_symbol, e)
-            upper_part.append(note.Rest(quarterLength=duration))
-            bass_part.append(note.Rest(quarterLength=duration))
-            continue
-
-        allow_b9 = any(tag in norm_symbol for tag in ("b9", "-9", "alt"))
-        best_bass, best_upper = voice_chord(
-            cs,
-            bass_pc,
-            prev_bass=prev_bass,
-            prev_upper=prev_upper,
-            allow_b9=allow_b9,
-        )
-
-        prev_bass = best_bass
-        prev_upper = best_upper
+        _, duration, _, _, allow_b9 = entry
+        best_bass, best_upper = voiced_map[idx]
 
         u_chord = chord.Chord(best_upper, quarterLength=duration)
         b_note = note.Note(best_bass, quarterLength=duration)
