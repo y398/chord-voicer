@@ -27,6 +27,11 @@ def test_build_score_from_sample_text() -> None:
     first_measure_upper = list(parts[0].getElementsByClass(stream.Measure))[0]
     assert any(isinstance(el, note.Rest) for el in first_measure_upper.notesAndRests)
 
+    # 転調コマンド(@key=2)を跨いでもDPの先読みが維持され、サビ冒頭D -> A/C# -> Bm7 -> D/AがD3 -> C#3 -> B2 -> A2になる
+    bass_midis = [n.pitch.midi for n in parts[1].recurse().notes]
+    # Rの後のAメロ+Bメロ(14コード)の次がサビ冒頭4コード
+    assert bass_midis[14:18] == [50, 49, 47, 45]
+
 
 def test_build_score_handles_invalid_chord_with_rest(caplog: pytest.LogCaptureFixture) -> None:
     """不正なコード記号でも例外終了せず休符にフォールバックすることを確認する"""
