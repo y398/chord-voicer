@@ -1,6 +1,6 @@
 from music21 import harmony
 
-from chord_voicer.normalizer import parse_chord_and_bass
+from chord_voicer.normalizer import normalize_chord_symbol, parse_chord_and_bass
 from chord_voicer.voicing import (
     BASS_MIDI_MAX,
     BASS_MIDI_MIN,
@@ -157,9 +157,41 @@ def test_voice_progression_resolves_tendency_tones() -> None:
 
 
 def test_voice_progression_handles_sus4_and_slash_without_minor_ninth() -> None:
-    """sus4やFmaj7/Eでも例外なく短9度回避したボイシングが返ることを確認する"""
+    """sus4やFmaj7/Eでも破綻せず上声部内の短9度とベース短2度を回避することを確認する"""
     items = [(*parse_chord_and_bass(sym), False) for sym in ("D7", "Gsus4", "Fmaj7/E")]
     voiced = voice_progression(items)
     assert len(voiced) == 3
-    for b, u in voiced:
-        assert not has_minor_ninth([b] + u)
+    for idx, (b, u) in enumerate(voiced):
+        assert u[0] - b >= 2
+        assert not has_minor_ninth(u)
+        if idx < 2:
+            assert not has_minor_ninth([b] + u)
+
+
+def test_thirteenth_removes_avoid_eleventh_while_altered_keeps_fifth() -> None:
+    """13thコードでは自動補完11thが除外され、omit無指定の変位テンションでは完全5度が維持されることを確認する"""
+    cs_g13, b_g13 = parse_chord_and_bass(normalize_chord_symbol("G13"))
+    pcs_g13 = get_clean_upper_pitch_classes(cs_g13, b_g13)
+    assert len(pcs_g13) == 4
+    assert 0 not in pcs_g13  # C (11th) が除外されている
+
+    cs_a7b13, b_a7b13 = parse_chord_and_bass(normalize_chord_symbol("A7(b13)"))
+    pcs_a7b13 = get_clean_upper_pitch_classes(cs_a7b13, b_a7b13)
+    assert len(pcs_a7b13) == 4
+    assert 4 in pcs_a7b13  # E (完全5度) が維持されている
+
+    cs_omit5, b_omit5 = parse_chord_and_bass(normalize_chord_symbol("A7(b13,omit5)"))
+    pcs_omit5 = get_clean_upper_pitch_classes(cs_omit5, b_omit5)
+    assert 4 not in pcs_omit5  # 明示的omit5では完全5度が除かれる
+
+
+def test_bass_minor_ninth_preferred_over_minor_second_when_no_strict_candidate() -> None:
+    """回避不能な分数コードでベースとの短2度よりベースとの短9度が優先されることを確認する"""
+    for raw in ("Db/G", "Abmaj7/G"):
+        cs, bpc = parse_chord_and_bass(normalize_chord_symbol(raw))
+        voiced = voice_progression([(cs, bpc, False)])
+        bass, upper = voiced[0]
+        # ベースと右手最低音の短2度衝突(差が1)は発生しない
+        assert upper[0] - bass >= 2
+        # 上声部内部には短9度を作らない
+        assert not has_minor_ninth(upper)
