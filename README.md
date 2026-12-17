@@ -79,3 +79,7 @@ uv run chord-voicer --init-sample my_song.txt
 ```bash
 uv run pytest
 ```
+
+## ライセンス
+
+[MIT License](LICENSE)
